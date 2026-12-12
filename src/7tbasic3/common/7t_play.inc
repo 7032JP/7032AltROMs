@@ -745,18 +745,19 @@ pit_ret:
 ; play_silence: 3 声の音量を 0 にする (R8-R10 = 0)。壊す: A,B (CC)
 ;------------------------------------------------------------------------------
 play_silence:
-                CLRB
-                LDA     #8
+                LDD     #$0A00                  ; A = R10 から、B = 0
+psl_lp:
                 JSR     impl_psg_write
-                LDA     #9
-                JSR     impl_psg_write
-                LDA     #10
-                JMP     impl_psg_write
+                DECA
+                CMPA    #7
+                BNE     psl_lp
+                RTS
 
 ;==============================================================================
 ; play_stop — 演奏の全停止 + PSG 初期状態復帰 (参考書籍の中断処理)
-;   キュー破棄・音量 0・ミキサ初期値。全レジスタ保存 (フック挿入用)。
-;   コールドスタートの初期化も本ルーチンを使う。
+;   キュー破棄・PSG の R0〜R13 を 0・ミキサ初期値。全レジスタ保存 (フック挿入用)。
+;   コールドスタートの初期化も本ルーチンを使う。PSG を 0 にするのは play_stop の
+;   たび (RUN・LOAD・SAVE・カセット操作を含む) で、起動時だけではない。
 ;==============================================================================
 play_stop:
                 PSHS    CC,A,B,X
@@ -776,7 +777,13 @@ pst_lp:
                 LEAX    6,X
                 DECB
                 BNE     pst_lp
-                BSR     play_silence
+                ; PSG の R13〜R0 を 0 にしてから、ミキサを初期値にする。音量 (R8-R10) も
+                ;   この中で 0 になる
+                LDA     #13                     ; A = R13 から (B は pst_lp の終わりで 0)
+pst_psg:
+                JSR     impl_psg_write
+                DECA
+                BPL     pst_psg
                 LDD     #$07B8                  ; レジスタ 7 = ミキサ
                 JSR     impl_psg_write
                 JSR     time_hw_sync    ; 演奏停止 → 刻みが要らなくなれば所有を返す

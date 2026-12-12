@@ -133,7 +133,7 @@ impl_return:
                 BEQ     pret_here
                 JSR     impl_find_line  ; D = 行番号 → X = 行レコード先頭
                 LBEQ    errc_8          ; 無い行番号 → Undefined Line Number
-                JMP     impl_jump_to_line
+                BRA     impl_jump_to_line
 
 pret_here:
                 ; CURLIN も復帰行の行番号へ戻す (GOTO 側の更新と対称。エラー行

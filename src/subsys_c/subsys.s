@@ -14,7 +14,8 @@
 ;   $FFF0-$FFFF : 6809 ベクタテーブル
 ;
 ; 設計方針:
-;   - コマンドディスパッチはコマンドコード $00〜$3F の飛び先の表 (cmd_jt64) を直に引く
+;   - コマンドディスパッチは、Type-C の位置では命令 32 件の飛び先の表 (cmd_tab) を 4 つの
+;     コードの範囲から引き、Type-A / Type-B の位置では $00〜$3F の表 (cmd_jt64) を直に引く
 ;   - DP = $D0 を常用 ($D000-$D0FF の作業 RAM をダイレクトページでアクセス。共有 RAM $D380- は拡張アドレス)
 ;   - 描画は B/R/G 3 プレーン直接 STA (AV 系は ALU)
 ;   - キーボードはサブ CPU の FIRQ で受け、リングバッファに格納
@@ -42,6 +43,18 @@ IO_VRAM_OFS_HI  EQU     $D40E   ; VRAM オフセット上位
 IO_VRAM_OFS_LO  EQU     $D40F   ; VRAM オフセット下位
 
 ;--- システム変数領域 (サブ側ワーク RAM $D000-$D37F) のうち、位置を定めて持つもの ---
+;   ワーク RAM の区分は参考書籍による。
+;   システム変数領域は Type-C の位置で $D000-$D09F、Type-A / Type-B の位置で $D000-$D0C6。
+;   その上 (Type-C の位置 $D0A0-$D2BF、Type-A / Type-B の位置 $D0C7-$D277) は補助ワーク
+;   エリアで、処理の実行中だけ意味を持つ局所的な変数の置場である (参考書籍)。値は次のように置く:
+;     ・命令をまたいで保つ値は、システム変数領域に置く。
+;     ・命令の実行中だけ使う一時値 (GET の応答・図形・文字ブロック・塗りの作業変数) は、
+;       補助ワークエリアか、システム変数領域のうち命令の中だけ使う所に置き、同時に走らない
+;       処理と共用する (個々の位置と共用の相手は各定義に記す)。
+;     ・文字の出力のたびに書く値と、コマンドを受け付けるたびに書く値は、参考書籍が内部の
+;       作業域と定める所に置く。
+;     ・Type-A / Type-B の位置の塗りの作業域 (色の比較値と走査の向き) は $D500-$D7FF に置く
+;       (参考書籍)。FM-7 にはこの範囲の RAM が無い (参考書籍) ので、Type-C の位置の ROM は使わない。
 ; システム変数の位置は Type-A / Type-B と Type-C の 2 通りある。同じ働きの変数は同じ
 ; 名前で持ち、位置だけを組み立ての条件 (SUBSYS_AV = Type-A / Type-B の位置の ROM) で分ける。
 ;   ・取り消し (CANCEL) の割込みの印 ($FF = IRQ 発生)
@@ -134,10 +147,10 @@ ER_END          EQU     $D064   ; 2: 消去する範囲の終端オフセット 
 ER_V            EQU     $D066   ; 6: 3 プレーン (B/R/G) の充填値
 ER_SRC          EQU     $D06C   ; 2: 消去する範囲の先頭オフセット
 
-;--- PutBlock パターンストリーム ($D0E2-$D0E6。直接ページ $D0 で参照する) ---
+;--- PutBlock パターンストリーム ($D0E2-$D0E4。直接ページ $D0 で参照する) ---
 PBS_PTR         EQU     $D0E2   ; 2: パターン読出ポインタ
 PBS_CNT         EQU     $D0E4   ; 1: 残データ byte 数 ($D38D 計数)
-WK_BGCOL        EQU     $D0E5   ; 1: 背景色 (0-7)。$01 コンソールイニシャライズの
+WK_BGCOL        EQU     $D08A   ; 1: 背景色 (0-7)。コマンドをまたいで保つのでシステム変数領域に置く。$01 コンソールイニシャライズの
                                 ;    検証合格時に確定。描画ファンクション 1 (PRESET)
                                 ;    の描画色として参照。
 PBF_FF          EQU     $D0E6   ; 1: 非0 = PutBlock1 のマスク $FF 直書き可
@@ -189,11 +202,25 @@ WK_VIEW_X0      EQU     WK_BASE+$08     ; 2: クリッピング枠 左上 X
 WK_VIEW_Y0      EQU     WK_BASE+$0A     ; 2: 同 Y
 WK_VIEW_X1      EQU     WK_BASE+$0C     ; 2: 右下 X
 WK_VIEW_Y1      EQU     WK_BASE+$0E     ; 2: 同 Y
+        IFDEF SUBSYS_TB
+;   Type-B の位置では、前回の終点を直線の終点 WK_LN_X1 / WK_LN_Y1 (WK_BASE+$38 / +$3A) と
+;   同じ位置に置く。終点の記録はそこから読んだ値をそのまま書き戻すだけになり、$D050-$D053 を
+;   字の色の作業域に空ける (下の TB_BG・TB_FW)。
+WK_LAST_X       EQU     WK_BASE+$38     ; 2: 前回終点 X (LINE 続き用。= WK_LN_X1)
+WK_LAST_Y       EQU     WK_BASE+$3A     ; 2: 同 Y (= WK_LN_Y1)
+        ELSE
 WK_LAST_X       EQU     WK_BASE+$10     ; 2: 前回終点 X (LINE 続き用)
 WK_LAST_Y       EQU     WK_BASE+$12     ; 2: 同 Y
+        ENDC
 WK_ESC_STATE    EQU     WK_BASE+$14     ; 1: オーダシーケンスの状態 (0=通常 / $11=SF の属性待ち / $12=SBA:桁待ち / $92=SBA:行待ち / $13=RC:文字数待ち / $93=RC:文字待ち / $1B=ESC の次待ち)
 WK_CHAR_DBL     EQU     WK_BASE+$15     ; 1: 文字倍幅フラグ (0=80桁8px / 非0=40桁16px)
+        IFDEF SUBSYS_TB
+GE_FS           EQU     $D0C9           ; 2: $04/$05 の応答: 変更フィールドの先頭セル。$04 / $05 の中だけ生きる
+                                        ;    局所変数。GE_PTR の隣に置く (文字ブロック転送・パターン転送の
+                                        ;    作業変数と時間排他で共用)
+        ELSE
 GE_FS           EQU     WK_BASE+$16     ; 2: $04/$05 の応答: 変更フィールドの先頭セル
+        ENDC
 GE_FE           EQU     WK_BASE+$18     ; 2: 同 終り (排他)
 WK_ROW20        EQU     WK_BASE+$1A     ; 1: 行ピッチ (0=8px/25行, 非0=10px/20行)
 WK_KB_CTL       EQU     WK_BASE+$1B     ; 1: キー入力の制御 (参考書籍)。
@@ -202,8 +229,14 @@ WK_KB_CTL       EQU     WK_BASE+$1B     ; 1: キー入力の制御 (参考書籍
 WK_MONO         EQU     WK_BASE+$1C     ; 1: 単色表示 (グリーン) の指定 ($01 の相対 10 = GR)。
                                         ;    非 0 なら文字を緑だけで描く (色の控えは変えない)
 WK_LOC_COL      EQU     WK_BASE+$1D     ; 1: $12 カーソル位置指定 第1パラメータ (桁) 退避
+        IFDEF SUBSYS_AV
+;   Type-A / Type-B の位置ではスクロール範囲を $D019-$D01A に置く (動作観察)。
+WK_WIN_TOP      EQU     $D019           ; 1: スクロール範囲 上端行 (現行ピッチの行単位、全画面=0)
+WK_WIN_END      EQU     $D01A           ; 1: スクロール範囲 下端行+1 (排他、全画面=行数)
+        ELSE
 WK_WIN_TOP      EQU     WK_BASE+$2E     ; 1: スクロール範囲 上端行 (現行ピッチの行単位、全画面=0)
 WK_WIN_END      EQU     WK_BASE+$2F     ; 1: スクロール範囲 下端行+1 (排他、全画面=行数)
+        ENDC
 WK_TXT_COL      EQU     WK_BASE+$1E     ; 1: SF オーダ (参考書籍) で定めた属性 (bit7 を除く)。
                                         ;    SF に続く一連の文字列 (文字・BEL・BS・HT・RC) は
                                         ;    この属性で描く。グラフィック描画色 WK_COLOR とは独立
@@ -211,10 +244,29 @@ WK_BLINK        EQU     WK_BASE+$1F     ; 1: カーソルの点滅の計時の�
                                         ;    最後に見た時刻カウンタの最下位桁 (TM_CLK+3)。
                                         ;    読み書きするのはキー待ちの繰り返しだけで、
                                         ;    割り込みの処理はここを読みも書きもしない
-WK_SF_ADR       EQU     $D0C0           ; 2: SF オーダを置いたセル (0 = 一連の文字列の外)
-GE_PTR          EQU     $D0C2           ; 2: $04/$05 の応答の書込み位置
-WK_CELL_COL     EQU     $D0C4           ; 1: いま描くセルの属性 (色は bit0-2)
-WK_SYM_INV      EQU     $D0C5           ; 1: SYMBOL のファンクションコード NOT (5) によるパターン反転 ($FF / 0)
+; コンソールの処理が使う値は $D0B0-$D0FF の外 (Type-C の位置では $D047・$D08E-$D08F・
+;   $D0A0-$D0A1、Type-A / Type-B の位置では $D047・$D06E-$D06F) に置く。Type-A / Type-B の
+;   位置の $04 / $05 の応答の作業変数 ($D0C7-$D0C8、Type-B の位置では $D0C9-$D0CA も) は
+;   例外で、補助ワークエリアの先頭に置く。
+WK_CELL_COL     EQU     $D047           ; 1: いま描くセルの属性 (色は bit0-2)
+        IFDEF SUBSYS_AV
+WK_SF_ADR       EQU     $D06E           ; 2: SF オーダを置いたセル (0 = 一連の文字列の外)。参考書籍が
+                                        ;    内部の作業域と定める所 ($D06C-$D075) の中に置く
+GE_PTR          EQU     $D0C7           ; 2: $04/$05 の応答の書込み位置。$04 / $05 の中だけ生きる局所変数
+                                        ;    (文字ブロック転送・パターン転送の作業変数と時間排他で共用)
+WK_SYM_INV      EQU     $D088           ; 1: SYMBOL のファンクションコード NOT (5) によるパターン反転 ($FF / 0)。
+                                        ;    SYMBOL の中だけ生きる局所変数 (矩形の塗りの現在行
+                                        ;    WK_RECT_CY と時間排他で共用)
+        ELSE
+WK_SF_ADR       EQU     $D08E           ; 2: SF オーダを置いたセル (0 = 一連の文字列の外)。文字の出力のたびに
+                                        ;    書く値なので、参考書籍が内部の作業域と定める所 ($D083-$D094) の
+                                        ;    中に置く
+GE_PTR          EQU     $D0A0           ; 2: $04/$05 の応答の書込み位置。$04 / $05 の中だけ生きる局所変数。
+                                        ;    補助ワークの先頭に置く (塗り・図形文字・ブロック取得の
+                                        ;    作業変数と時間排他で共用)
+WK_SYM_INV      EQU     $D0BF           ; 1: SYMBOL のファンクションコード NOT (5) によるパターン反転 ($FF / 0)。
+                                        ;    SYMBOL の中だけ生きる局所変数なので、図形文字の作業域の後ろに置く
+        ENDC
 ;--- 描画用パラメータ受け渡し (内部呼出用) ---
 WK_PX_X         EQU     WK_BASE+$30     ; 2: PSET 用 X 座標 (水平線バイトブリット経路が
                                         ;    左端 X として借りる。同経路は打点を呼ばない)
@@ -234,7 +286,13 @@ WK_RECT_Y1      EQU     WK_BASE+$46     ; 2
 WK_RECT_CY      EQU     WK_BASE+$48     ; 2: FILL 用 現在行 Y
 WK_PAINT_FCOL   EQU     WK_BASE+$4B     ; 1: PAINT 塗色
 WK_CC_OLDCOL    EQU     WK_BASE+$4C     ; 1: Change Color 旧色
-WK_PB_FN        EQU     WK_BASE+$4D     ; 1: $1E ファンクションコード ($D38C、入口で確定)
+;   WK_PB_FN = 打点の合成に使うファンクションコード (1 byte)。コマンドを受け付けるたびに 0 (PSET) に
+;   戻す値なので、参考書籍が内部の作業域と定める所に置く。
+        IFDEF SUBSYS_AV
+WK_PB_FN        EQU     $D003
+        ELSE
+WK_PB_FN        EQU     $D001
+        ENDC
 WK_GB_BITACC    EQU     WK_BASE+$50     ; 1: GetBlock1 ビット集約バッファ (番兵ビット方式。
                                         ;    $01 = 端数なし。画素ビットを ROL で下から入れ、
                                         ;    番兵が押し出された時点で 1 byte 確定)
@@ -507,11 +565,52 @@ dispatch_cmd2:                                  ; BUSY セット済の再ディ�
                 TSTA                            ; $00 は何もしない正常応答
                 BEQ     dispatch_done
         ENDC
-                ; コマンドコード $00〜$3F は 64 件の飛び先の表を直に引く (受け付けないコードは dsp_c46)。
+                ; Type-C の位置は命令 32 件の表 cmd_tab を 4 つのコードの範囲から引き、Type-A / Type-B の
+                ;   位置は $00〜$3F の 64 件の表 cmd_jt64 を直に引く (範囲の外と $3F より大きいコードは dsp_bad0 で振り分ける)。
                 TFR     A,B                     ; B = コマンドコードの控え
+        IFNDEF SUBSYS_AV
+                JMP     dsp_rng0                ; 振り分けは下の表の後ろで行う
+;------------------------------------------------------------------------------
+; cmd_tab — 参考書籍の命令 ($01-$0D・$15-$20・$29-$2C・$3D-$3F の 32 件) の飛び先の表。
+;   命令のコードの順に隙間なく並べ、$E087 に置く。各処理は U = $D383・DP = $D0 で
+;   呼ばれ、RTS で戻る。表の後ろのコードは $E13F (dsp_c46) までに収める。
+;------------------------------------------------------------------------------
+                ; 詰め物は 0
+                FILL    $00,$E087-*             ; ここまでのコードが $E087 を越えると組立てが失敗する
+cmd_tab:
+                FDB     c01_ext,c02_ext,cmd_03_console,cmd_04_get       ; $01-$04
+                FDB     cmd_05_getc,cmd_06_cget1,cmd_07_cput1           ; $05-$07
+                FDB     cmd_08_cget2,cmd_09_cput2,c0a_ext               ; $08-$0A
+                FDB     cmd_0b_tabset,cmd_0c_cursor,c0d_ext             ; $0B-$0D
+                FDB     line15_entry,chain16_entry,point_entry          ; $15-$17
+                FDB     paint_entry,symbol_entry,chgcol_entry           ; $18-$1A
+                FDB     getblock1_entry,pb1_fast,getblock2_entry        ; $1B-$1D
+                FDB     pb2_fast,gcursor_entry,chline_entry             ; $1E-$20
+                FDB     cmd_29_inkey,funkey_entry,getpf_entry           ; $29-$2B
+                FDB     intctl_entry                                    ; $2C
+                FDB     settimer_entry,readtimer_entry,cmd_3f_bytecode  ; $3D-$3F
+cmd_rng:                                        ; 命令の範囲: 先頭のコード、件数、表の索引
+                FCB     $01,13,0,$15,12,13,$29,4,25,$3D,3,29
+cmd_rng_end:
+dsp_rng0:
+                LDX     #cmd_rng                ; 4 つの範囲のどれかを探す
+dsp_rlp:
+                SUBA    ,X                      ; A = コード - 範囲の先頭
+                CMPA    1,X                     ; 件数未満 (符号なし) なら範囲内
+                BLO     dsp_rin
+                TFR     B,A
+                LEAX    3,X
+                CMPX    #cmd_rng_end
+                BLO     dsp_rlp
+                BRA     dsp_bad0
+dsp_rin:
+                ADDA    2,X                     ; A = 表の索引
+                LDX     #cmd_tab
+        ELSE
                 CMPA    #$3F
                 BHI     dsp_bad0
                 LDX     #cmd_jt64
+        ENDC
 dsp_hit:
                 ASLA                    ; *2 (1 件 2 byte。索引は $3F 以下で A は正)
                 ; 取り消し (COMMAND ABORT、参考書籍) の IRQ を、命令の
@@ -587,10 +686,11 @@ fr_pfslot:                                      ; PF1〜PF10 の定義テーブ�
                 FDB     KB_PF_BASE+16,KB_PF_BASE+32,KB_PF_BASE+48,KB_PF_BASE+64,KB_PF_BASE+80
                 FDB     KB_PF_BASE+96,KB_PF_BASE+112,KB_PF_BASE+128,KB_PF_BASE+144,KB_PF_BASE+160
 ;------------------------------------------------------------------------------
-; cmd_jt64 — コマンドコード $00〜$3F の飛び先の表 (受け付けないコードは dsp_c46)。
+; cmd_jt64 — Type-A / Type-B の位置のコマンドコード $00〜$3F の飛び先の表 (受け付けないコードは dsp_c46)。
 ;   $40 以上は dsp_bad0 で振り分ける。
 ;------------------------------------------------------------------------------
 
+        IFDEF SUBSYS_AV
 cmd_jt64:
                 FDB     dsp_c46                 ; $00
                 FDB     c01_ext                 ; $01
@@ -681,6 +781,9 @@ cmd_jt64:
                 FDB     readtimer_entry         ; $3E
                 FDB     cmd_3f_bytecode         ; $3F
 ;--- dsp_c46 — 受け付けないコード = コマンドコードの誤り ---
+        ELSE
+                FILL    $FF,$E13F-*             ; dsp_c46 から後ろのアドレスを変えない
+        ENDC
 dsp_c46:
                 LDA     #$46
                 JMP     cmd_err
@@ -1812,8 +1915,13 @@ sf_seq_chk:
                 CMPA    #$09
                 BLS     ssc_keep
 ssc_end:
+        IFNDEF SUBSYS_AV
+                JSR     sf_clr                  ; 一連の中の時だけ 0 にする (末尾の sf_clr)
+                NOP                             ;   (4 バイトの CLR 2 個と同じ長さに保つ)
+        ELSE
                 CLR     <WK_SF_ADR
                 CLR     <WK_SF_ADR+1
+        ENDC
 ssc_keep:
                 RTS
 
@@ -3466,10 +3574,12 @@ pt_sb:
 ;     - 区間の塗りは draw_line の水平バイトブリット (hline_blit) を流用 (SUBSYS_AV の組は
 ;       ラインドロワ)
 ;     変数は DP=$D0 の $D0A0-$D0BF (他コマンドと同時に走らない)
-;     記録の置場 = $D101-$D263 (5byte/件 71 件) を輪として使う。PT_SP = 次に下ろす記録、
-;       PT_FREE = 空きの件数 (71 = 空、0 = 満杯)。
+;     記録の置場 = $D101-$D263 (5byte/件 71 件) を
+;       輪として使う。PT_SP = 次に下ろす記録、PT_FREE = 空きの件数 (PT_NREC = 空、0 = 満杯)。
 ;       1 件 = 左端 (2 バイト。bit15 = 向き: 0 = Y-1 側 / 1 = Y+1 側)、右端 (2 バイト)、行
-;     - 展開色リスト = $D3A0〜$D3D5 (共有 RAM。BUSY 中はメインが書かない)
+;     - 展開色リスト = $D264〜$D299 (補助ワークエリア。Type-C の位置だけが使う)。Type-A / Type-B の
+;       位置の色の比較値 AV_CL と走査の向き PT_DLR・PT_DLL は $D500〜$D527 (参考書籍が PAINT の
+;       ワークエリアとする $D500-$D7FF の先頭)。いずれも共有 RAM には置かない
 ;==============================================================================
 ;   直接ページ $D0 の変位で書く。基点 PT_B は SYM_B (SYMBOL のスクラッチの基点) の下位
 ;   バイトで、Type-A / Type-B の位置 (SUBSYS_AV) では $25、Type-C の位置では $A0 (冒頭の
@@ -3500,12 +3610,14 @@ PT_NG           EQU     $BA     ; 1: 同 G 面
 PT_BC           EQU     $BB     ; 1: 走査バイト列 (X>>3、符号付き)
 PT_SP           EQU     $BC     ; 2: 記録の置場のポインタ (次に下ろす記録)
         IFDEF SUBSYS_AV
-PT_DLR          EQU     $D394   ; 2: 右向きの走査の向き (+1) と限界の列 (描画範囲の右の縁の列 + 1)。
-PT_DLL          EQU     $D396   ; 2: 左向きの走査の向き (-1) と限界の列 (左の縁の列 - 1)
+PT_DLR          EQU     $D524   ; 2: 右向きの走査の向き (+1) と限界の列 (描画範囲の右の縁の列 + 1)。
+PT_DLL          EQU     $D526   ; 2: 左向きの走査の向き (-1) と限界の列 (左の縁の列 - 1)
 PT_LMASK        EQU     PT_B+7  ; 1: 左の縁のバイトのうち範囲の外の画素 (PT_PR の位置。SUBSYS_AV は PT_PR を使わない)
 PT_RMASK        EQU     PT_B+15 ; 1: 右の縁のバイトのうち範囲の外の画素 (PT_PG の位置。同上)
         ENDC
-PT_CLIST        EQU     $D3A0   ; 展開済み色リスト (最大 9 色 × 6byte)
+;   塗りの作業域は補助ワークエリアに置き、共有 RAM には置かない。共有 RAM はコマンドとその
+;   応答の受け渡しの場 (参考書籍) なので、サブ ROM が書くのは受け取ったコマンドの範囲と応答だけにする。
+PT_CLIST        EQU     $D264   ; 展開済み色リスト (最大 9 色 × 6byte。$D264-$D299。Type-C の位置だけが使う)
 PT_STK_TOP      EQU     $D264   ; 記録の置場の上端 (ここまで来たら下端へ回る)
 PT_STK_BOT      EQU     $D101   ; 同下端 (ここまで来たら上端へ回る。上端との差は PT_REC の整数倍)
 PT_REC          EQU     5       ; 記録 1 件のバイト数
@@ -3679,7 +3791,7 @@ ptw_1:
                 STB     <PT_NCOL
                 ANDA    #$07
                 STA     <WK_COLOR                ; 塗色 = hline_blit の充填値
-                ; --- 色リスト展開: 塗色 ($D387)、続いて境界色 $D389〜 N 個 → $D3A0〜 (1 色 = 面ごとのポインタ 3 個) ---
+                ; --- 色リスト展開: 塗色 ($D387)、続いて境界色 $D389〜 N 個 → PT_CLIST (1 色 = 面ごとのポインタ 3 個) ---
                 ;   色のビットが 1 の面は読んだままの値の控え、0 の面は反転した値の控えを指す。
                 LEAX    4,U
                 LDU     #PT_CLIST
@@ -4328,8 +4440,13 @@ g4_mclr:
                 CMPX    ,S
                 BCS     g4_mclr
                 LEAS    2,S
+        IFNDEF SUBSYS_AV
+                JSR     sf_clr                  ; 表示した文字列の一連は終える (一連の中の時だけ書く)
+                NOP
+        ELSE
                 CLR     <WK_SF_ADR               ; 表示した文字列の一連は終える
                 CLR     <WK_SF_ADR+1
+        ENDC
                 CLR     <ED_INS
                 STA     >$D40D          ; INS LED を消灯 (書込み。値は問わない)
                 LDA     #$40
@@ -5658,8 +5775,13 @@ cb_drawcell:
                 STX     <CB_SAVE
                 LDX     <WK_SF_ADR
                 STX     <CB_SAVE+2
+        IFNDEF SUBSYS_AV
+                JSR     sf_clr                  ; 一連の外として描く (一連の中の時だけ書く)
+                NOP
+        ELSE
                 CLR     <WK_SF_ADR               ; 一連の外として描く
                 CLR     <WK_SF_ADR+1
+        ENDC
                 LDD     <CB_DCOL                ; A=桁, B=行
                 STD     <WK_CURSOR_X
                 JSR     con_cell                ; X = セル
@@ -5667,8 +5789,13 @@ cb_drawcell:
                 STA     CONBUF_ATTR-CONBUF_CHAR,X
                 LDA     ,S                      ; 文字
                 JSR     draw_char_at_cursor
+        IFNDEF SUBSYS_AV
+                JSR     sf_rst                  ; 控えが 0 でない時だけ書き戻す (末尾の sf_rst)
+                NOP
+        ELSE
                 LDX     <CB_SAVE+2
                 STX     <WK_SF_ADR
+        ENDC
                 LDX     <CB_SAVE
                 STX     <WK_CURSOR_X
                 PULS    A,B,X,PC
@@ -5970,8 +6097,13 @@ erase_rows:
                 LDA     2,S
                 JSR     row_addr                ; X = 範囲の先頭セル
                 LDB     <WK_TXT_COL
+        IFNDEF SUBSYS_AV
+                JSR     sf_clr                  ; フィールドの構成が消えるので
+                NOP                             ;   SF の一連の文字列も終える (一連の中の時だけ書く)
+        ELSE
                 CLR     <WK_SF_ADR              ; フィールドの構成が消えるので
                 CLR     <WK_SF_ADR+1            ;   SF の一連の文字列も終える
+        ENDC
 er_cb:
                 CLR     ,X+                     ; 文字 = Null コード
                 STB     CONBUF_ATTR-CONBUF_CHAR-1,X ; アトリビュート
@@ -6962,25 +7094,28 @@ IO_ALU_CMP      EQU     $D413   ; 書 = 比較データ 0 ($D414-$D41A が 1〜7
 IO_ALU_DIS      EQU     $D41B   ; ALU の面の禁止
 IO_LD_BASE      EQU     $D420   ; ラインドロワ: オフセット / 線種 / X0 / Y0 / X1 / Y1 (各 2 バイト)
 IO_AV_MISC      EQU     $D430   ; 書 = bit6 表示ページ / bit5 処理ページ、読 = bit4 ラインドロワの空き / bit2 VSYNC
-AV_MISC         EQU     $D0E7   ; 1: $D430 へ書く値の控え ($22 が更新する)
+AV_MISC         EQU     $D095   ; 1: $D430 へ書く値の控え ($22 が更新する。コマンドをまたいで保つのでシステム変数領域に置く)
 AV_PG0          EQU     $D0E8   ; 描画中に $D430 へ書く値
 AV_ALU          EQU     $D0E9   ; 1: 線を引くときの $D410 の値
 AV_STY          EQU     $D0EA   ; 2: 線種 ($D422-$D423)
 AV_COL          EQU     $D0EC   ; 4: 4 回ぶんの $D411 の値 (色のビット 3 → 0 の順)
 AV_T            EQU     $D0F0   ; 3: 色の分解の作業域
-AV_CL           EQU     $D3A4   ; PAINT の色の比較値 (1 色 4 バイト × 最大 9 色。共有 RAM の引数の後ろ)
+AV_CL           EQU     $D500   ; PAINT の色の比較値 (1 色 4 バイト × 最大 9 色。$D500-$D523。参考書籍が
+                                ;    PAINT のワークエリアとする $D500-$D7FF の先頭)
         IFDEF SUBSYS_TB
 AV_XMAX         EQU     319     ; X の上限
 AV_NP           EQU     4       ; 1 本の線を引く回数
 AV_STY34        EQU     $00FF   ; 形状 3・4 の線種
 G2_ACC          EQU     AV_STY  ; 2: $1D の 1 画素の 12 ビット ($1D は線を引かないので線種の場所を使う)
 G2_ROW          EQU     AV_COL  ; 2: $1D の行の先頭のオフセット
-TB_BG           EQU     $D0F3   ; 2: BC (BBBBRRRR GGGG0000)。$01 / $02 / $0D が置く
-TB_FW           EQU     $D0F5   ; 2: 字の色 / 画素の色 (BBBBRRRR GGGG0000)
-TB_BW           EQU     $D0F7   ; 2: 地の色 (同)
-TB_M            EQU     $D0F9   ; 1: 字形の描画の地のビットの値
-TB_D            EQU     $D0FA   ; 1: 字形の描画の字と地で違うビット
-TB_E            EQU     $D0FB   ; 2: 12 の面の範囲の終端 (消去とスクロール)
+;   字の色の作業域は、参考書籍が内部の作業域と定める所に置く: $D050-$D053・
+;   $D056-$D057・$D00B・$D060。
+TB_BG           EQU     $D050   ; 2: BC (BBBBRRRR GGGG0000)。$01 / $02 / $0D が置く
+TB_FW           EQU     $D052   ; 2: 字の色 / 画素の色 (BBBBRRRR GGGG0000)
+TB_BW           EQU     $D056   ; 2: 地の色 (同)
+TB_M            EQU     $D00B   ; 1: 字形の描画の地のビットの値
+TB_D            EQU     $D060   ; 1: 字形の描画の字と地で違うビット
+TB_E            EQU     $D017   ; 2: 12 の面の範囲の終端 (消去とスクロール)
         ELSE
 AV_XMAX         EQU     639     ; X の上限
 AV_NP           EQU     1       ; 1 本の線を引く回数
@@ -7962,6 +8097,31 @@ t1e_r:
                 RTS
 
         ENDC
+        ENDC
+
+        IFNDEF SUBSYS_AV
+;------------------------------------------------------------------------------
+; sf_clr — SF の一連の文字列を終える (WK_SF_ADR = 0)。一連の外 (既に 0) なら書かない。
+;   レジスタは変えない (CC は変わる)。
+;------------------------------------------------------------------------------
+sf_clr:
+                TST     <WK_SF_ADR
+                BNE     sfc_do
+                TST     <WK_SF_ADR+1
+                BEQ     sfc_ret
+sfc_do:
+                CLR     <WK_SF_ADR
+                CLR     <WK_SF_ADR+1
+sfc_ret:
+                RTS
+;--- sf_rst — cb_drawcell の控え (CB_SAVE+2) を WK_SF_ADR へ戻す。控えが 0 なら書かない
+;   (sf_clr が書いていないので 0 のまま)。X 破壊 (呼び出し側は直後に X を置き直す)。
+sf_rst:
+                LDX     <CB_SAVE+2
+                BEQ     sfr_ret
+                STX     <WK_SF_ADR
+sfr_ret:
+                RTS
         ENDC
 
 ;==============================================================================

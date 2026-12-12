@@ -96,7 +96,7 @@ stage_no_ipl:   BRA     stage_no_ipl
 boot_entry:     BRA     reset_init      ; $FE00
                 JMP     fdc_rw          ; $FE02 RESTOR
                 JMP     fdc_rw          ; $FE05 DWRITE
-                JMP     fdc_rw          ; $FE08 DREAD
+                JMP     $FE05           ; $FE08 DREAD ($FE05 を経由)
 
 ;------------------------------------------------------------------------------
 ; reset_init — ディスク起動。BASIC へは渡さない
@@ -110,6 +110,8 @@ reset_init:     ORCC    #$50            ; IRQ/FIRQ マスク
                 ;   レディ) で戻る。少し待って RESTOR を出し直し、正常に戻るまで繰り返す
                 ;   (上限 READY_TRIES 回)。上限に達したら (ディスクが無い等)
                 ;   そのまま次の段へ進み、そこで読めないことが確定する。
+                ;   モータ ON はここで 1 回だけ書く。fdc_rw (fr_motor) は読み出しが同じドライブで
+                ;   モータ ON なら書き直さないので、回り始めの待ちはこの READY 待ちが持つ。
                 LDA     #$80
                 STA     <FDC_MOTOR_DRV
                 LDB     #READY_TRIES
@@ -189,13 +191,13 @@ fdc_rw:         PSHS    CC,DP,X         ; 呼出時の割込マスク・DP・X �
                 LDB     7,X
                 ANDB    #$03
                 LDU     #BIOS_TRACK
-                STB     BIOS_DRIVE      ; $FFE0 = 最後にアクセスしたドライブ
+                STB     BIOS_DRIVE-BIOS_TRACK,U ; $FFE0 = 最後にアクセスしたドライブ (U 基点)
                 STB     BIOS_SELDRV-BIOS_TRACK,U ; $FFE8 = このリクエストで選ぶドライブ
                 LDA     #$80
                 STA     BIOS_MOTOR-BIOS_TRACK,U ; $FFE5 bit7 = モータ回転中
                 LEAU    B,U             ; U → $FFE1+ドライブ (ヘッドのトラック)
                 ORB     #$80
-                STB     <FDC_MOTOR_DRV  ; $FD1D = モータ ON + ドライブ
+                JSR     fr_motor        ; $FD1D = モータ ON + ドライブ (同じドライブでモータ ON なら書かない)
                 ; --- リクエスト番号で分岐 ($08 = RESTOR / $09 = DWRITE / 他 = DREAD) ---
                 LDA     ,X
                 SUBA    #$08            ; 0 = RESTOR / 1 = DWRITE
@@ -369,6 +371,25 @@ spin_wait:      LDY     #SPIN_WAIT_N
 sw_lp:          LEAY    -1,Y
                 BNE     sw_lp
                 RTS
+
+;------------------------------------------------------------------------------
+; fr_motor — ドライブレジスタ ($FD1D) へ「モータ ON + ドライブ」を書く。ただし、
+;   読み出しが同じドライブでモータ ON のときは書かない。
+;   ドライブレジスタへのアクセスのたびに FDC は 60 ms のあいだ読み書きを始めない
+;   (参考書籍のハードウェアタイマ)。読み書きの
+;   たびに書き直すと、次のセクタがその 60 ms のうちに来る連続読みで毎回 1 回転待つ。
+;   ドライブレジスタは読み出せる (参考書籍。ビット 7 = モータオンフラグ、ビット 1・0 = ドライブ番号)。
+;   読み出しがモータ OFF (呼ぶ側がモータを止めた等) か別のドライブなら書く。
+;   モータ ON の直後の回り始めの待ちは呼ぶ側 (reset_init の READY 待ち) が持つ。
+;   入力: B = $80 + ドライブ番号。A 破壊、B 保存。
+;------------------------------------------------------------------------------
+fr_motor:       LDA     <FDC_MOTOR_DRV  ; 読み出し: ビット 7 = モータ、ビット 1・0 = ドライブ
+                ANDA    #$83
+                PSHS    A
+                CMPB    ,S+             ; 同じドライブでモータ ON か
+                BEQ     fm_ret          ; そうなら書かない
+                STB     <FDC_MOTOR_DRV  ; $FD1D = モータ ON + ドライブ
+fm_ret:         RTS
 
 ;==============================================================================
 ; $FFE0-$FFEF は BIOS ワーク (RAM。参考書籍) なのでイメージでは 0。

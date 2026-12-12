@@ -184,7 +184,7 @@ pgo_c2:
 pgo_fn2:
                 LEAX    1,X                 ; ',' を消費
                 JSR     impl_parse_func     ; B = 機能コード
-                LBRA    pgo_ret
+                PULS    A,PC                ; pgo_ret と同じ (A = パレットコード)
                 include "7t_using_num4.inc"     ; PRINT USING 数値整形 4/4b
 ;==============================================================================
 ; コールドスタート

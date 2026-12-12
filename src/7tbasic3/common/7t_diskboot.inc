@@ -536,7 +536,7 @@ if_ent_lp:
                 BEQ     if_ent_skip     ; $FF = 未使用/削除 → スキップ
                 CMPA    #$21
                 BLO     if_ent_skip     ; $00/空白/制御 = 無効 → スキップ
-                BSR     if_print_entry  ; 名前 + 種別を出力 (Y/B 保存)
+                JSR     if_print_entry  ; 名前 + 種別を出力 (Y/B 保存)
 if_ent_skip:
                 LEAY    32,Y
                 DECB
@@ -550,9 +550,10 @@ if_next_sec:
                 PULS    X,PC ; 文末位置を復帰
 
 ; if_fdc_wait — Type I (RESTORE/SEEK) の BUSY 解除を待つ
+;   戻り: A = ステータス (BUSY = 0 のもの。bit7 = NOT READY)、Z = 1
 if_fdc_wait:
                 LDA     FDC_STAT
-                ANDA    #$01            ; BUSY (bit0)
+                BITA    #$01            ; BUSY (bit0)
                 BNE     if_fdc_wait
                 RTS
 
@@ -560,24 +561,50 @@ if_fdc_wait:
 ;   RESTORE (トラック 0 へ復帰してヘッド位置とトラックレジスタを確定)。
 ;   ディレクトリ一覧・ディスク LOAD・機械語 LOAD の共通の入口。
 ;   RESTORE の後は起動 ROM の控え ($FFE1+ドライブ) も 0 にする (dl_track_note)。
+;   FDC が無い (セクタレジスタの読み返しが合わない) ときも Drive Not Ready にする。
 ;   壊す: A, B, X
 disk_fdc_ready:
-                LDA     dl_device
-                ANDA    #$01            ; ドライブ番号 (0/1)
-                ORA     #$80            ; bit7 = モータ ON
-                STA     FDC_DRV         ; 指定ドライブ + モータ ON
-                CLR     FDC_SIDE        ; サイド 0
-                BSR     if_fdc_wait     ; 前のコマンドの完了 (BUSY = 0) を確かめてから書く
-                LDA     #$03            ; RESTORE (トラック 0 へ復帰)
-                STA     FDC_STAT
-                BSR     if_fdc_wait     ; BUSY 解除まで待つ
-                ; RESTORE 完了時の FDC ステータスの bit7 は NOT READY。
-                ;   Not Ready ならここで止める (Drive Not Ready)。
+                ; FDC の有無: セクタレジスタ ($FD1A。読み書きできる。参考書籍) に 2 つの値を
+                ;   書いて読み返す。FDC が無いと BUSY の解除を待ち続けるので、読み返しが
+                ;   合わなければ待たずに Drive Not Ready にする。以下 X = $FD1A を基点に
+                ;   FDC のレジスタを指す
+                LDX     #FDC_SEC
+                LDD     #$5AA5
+                STA     ,X
+                CMPA    ,X
+                BNE     dfr_nr
+                STB     ,X
+                CMPB    ,X
+                BNE     dfr_nr
+                LDA     dl_device       ; $80 / $81 (ファイル名の解析が置く。bit7 = ディスク、
+                ANDA    #$81            ;   bit0 = ドライブ番号) → bit7 = モータ ON + ドライブ (0/1)
+                STA     FDC_DRV-FDC_SEC,X ; 指定ドライブ + モータ ON
+                CLR     FDC_SIDE-FDC_SEC,X ; サイド 0
+                ; フォースインタラプト (割り込みの条件なしのタイプ IV。参考書籍。
+                ;   いつでも書き込め、実行中のコマンドがあれば打ち切る)。前の
+                ;   コマンドの終わりに確定したステータスを、READY の読み直しの起点にしない
+                LDA     #$D0
+                STA     FDC_STAT-FDC_SEC,X
+                ; モータを ON にした直後はドライブが READY にならない (回り始め。参考書籍)。
+                ;   FDC ステータスの bit7 (NOT READY) を
+                ;   約 1 秒のあいだ読み直して READY を待ってから、RESTORE を 1 回だけ出す
+                ;   (回り始めの間に出したコマンドが READY を待たずに終わる構成があるため)。
+                ;   READY にならないまま約 1 秒たったときも RESTORE を出し、その結果で決める。
+                ;   X (= FDC_SEC、$FD1A) をそのまま回数に使う ($FD1A 回 × 1 回 27 サイクル。
+                ;   MUL は待ちのため (フォースインタラプトの直後の読み出しも遅らせる)。A・B は
+                ;   毎回読み直すので壊してよい)。以下 FDC のレジスタは絶対アドレスで指す
+dfr_lp:         MUL
                 LDA     FDC_STAT
+                BPL     dfr_go
+                LEAX    -1,X
+                BNE     dfr_lp
+dfr_go:         CLR     FDC_STAT        ; RESTORE ($00: トラック 0 へ復帰。ステッピングレート
+                                        ;   6 ms。参考書籍)
+                BSR     if_fdc_wait     ; BUSY 解除まで待つ (A = ステータス)
+                TSTA                    ; RESTORE 完了時の bit7 = NOT READY
                 BPL     dfr_ok
-                CLR     FDC_DRV         ; モータ OFF
-                LDB     #72             ; Drive Not Ready
-                JMP     impl_error_handler
+dfr_nr:         LDB     #72             ; Drive Not Ready
+                JMP     dsv_errb        ; モータ OFF にしてエラー (7t_startup.inc)
 dfr_ok:
                 CLRB                    ; RESTORE 完了 = ヘッドはトラック 0
                 BRA     dl_track_note   ; 起動 ROM の控えも 0 にして戻る
@@ -613,7 +640,7 @@ dcs_r0_set:
                 STA     FDC_SIDE
 dcs_seek:                               ; B = 目標トラック (側は設定済)
                 STB     FDC_DATA        ; SEEK 目標トラック
-                LDA     #$13
+                LDA     #$10            ; SEEK (ステッピングレート 6 ms。参考書籍)
                 STA     FDC_STAT
                 BSR     if_fdc_wait
                 ; 続けて dl_track_note へ落ちる (B = ヘッドのトラック)

@@ -795,11 +795,7 @@ cls_go:
 ;------------------------------------------------------------------------------
 fio_e52:
                 LDB     #52             ; File Already Open
-                BRA     fio_errb
-fio_e60:
-                LDB     #60             ; Device Unavailable
-fio_errb:
-                JMP     impl_error_handler
+                BRA     fio_errb        ; fio_e60 / fio_errb は下の $DAF9 の組の後ろ
 ; chk_stack_b — B バイトをシステムスタックへ積む前に空きを確かめる (VAL の写し)。
 ;   S − B − STK_RESERVE が STREND を割るなら Out Of Memory。破壊: D (CC)。
 chk_stack_b:
@@ -845,6 +841,12 @@ scr_func_set:
                 LDA     #$0C            ; CNSCTL (コンソール制御)
                 STD     SUBCMD_CMD      ; cmd=$0C, パラメタ=B
                 JMP     impl_sub_send_cmd       ; 末尾呼出
+
+; fio_e60 / fio_errb — OPEN / CLOSE の誤りの出口の続き (fio_e52 は $DAEF の手前)
+fio_e60:
+                LDB     #60             ; Device Unavailable
+fio_errb:
+                JMP     impl_error_handler
 
 ; cmt_gap_out — ギャップ ($FF) を B バイト書き出す。先導のギャップと末尾のエンドギャップが共用する。
 ;   カウンタは sv_len を借用する (どちらの呼出しもデータ段と排他)。壊す: A,B,X,Y
