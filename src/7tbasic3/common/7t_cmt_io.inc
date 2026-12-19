@@ -922,9 +922,9 @@ mgb_eof:
 
 
 
-; firq_read — PORT_FIRQ を読む窓口 (テープの計測 cmt_measure_high だけは直接読む)。
-;   同レジスタは ATTENTION (bit0) と中断キー (bit1) を 1 つのフラグに載せ、一度読むと落ちる。
-;   ATTENTION は控え (key_attn)、押下は BREAK フラグ (BRK_FLAG) へ積む。
+; firq_read — PORT_FIRQ を読み、要因を控えへ積む。
+;   ATTENTION (bit0) は控え (key_attn)、中断キー (bit1) の押下は BREAK フラグ
+;   (BRK_FLAG) へ積む。
 ;   出力: A = $FD04 の値を反転したもの (1 = 発生)。破壊: A, CC (B/X/Y/U は保つ)。
 firq_read:
                 LDA     >PORT_FIRQ      ; $FD04 (bit0 = ATTENTION, bit1 = 中断キー)
@@ -940,14 +940,12 @@ fqr_rts:
                 RTS
 
 ; firq_isr — FIRQ の受け口。割込フックスロットの FIRQ 欄 ($01E0) から JMP で入る。
-;   FIRQ の要因は ATTENTION (サブシステムからの通知) と中断キーの 2 つで、
-;   どちらも $FD04 を読むまで要求線が下りない (参考書籍)。ここでは要因を控えへ
-;   積むだけで、
-;   分岐は文の切れ目 (key_attn_poll / brk_gate) が行う。
+;   FIRQ の要因は ATTENTION (サブシステムからの通知) と中断キーの 2 つ (参考書籍)。
+;   ここでは要因を控えへ積むだけで、分岐は文の切れ目 (key_attn_poll / brk_gate) が行う。
 ;   FIRQ は CC と PC しか積まない (E=0) ので、使うレジスタは自分で積む。
 firq_isr:
                 PSHS    A
-                BSR     firq_read       ; $FD04 を読んで要因を控えへ (要求線が下りる)
+                BSR     firq_read       ; $FD04 を読んで要因を控えへ
                 PULS    A
                 RTI
 

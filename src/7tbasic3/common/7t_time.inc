@@ -123,8 +123,6 @@ ti_hook:
                 LDX     #TICK_ENTRY
                 STX     >IRQ_HOOK+1
                 ; FIRQ スロット (IRQ スロットの次 = $01E0) は当方の受け口へ。
-                ;   ATTENTION と中断キーは $FD04 を読むまで要求線が下りないため、
-                ;   既定の RTI のままでは要求が立ち続ける。
                 LDX     #firq_isr
                 STX     >IRQ_HOOK+4
                 ; --- RAM 割込みベクタ表 ($FFF0-$FFFD) の実行時設置 ---

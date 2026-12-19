@@ -162,20 +162,6 @@ call_cmd2:
 
 
                 include "7t_using_int.inc"      ; PRINT USING 数値整形 4/4a
-;------------------------------------------------------------------------------
-; ssc_brk_cancel — サブ CPU 側の処理完了待ち (sscw_fall) から 1 周ごとに呼ぶ。
-;   行入力 ($04) の待ち中に中断操作を届けるため、キャンセルビットで割込みを掛ける。
-;   中断すべき状況でなければ何もしない。
-;   破壊: A, X (B は呼出元の計数なので触らない)。
-;------------------------------------------------------------------------------
-ssc_brk_cancel:
-                JSR     brk_active      ; Z=0 → 中断すべき
-                BEQ     sbc_ret
-                LDA     #$40            ; 走行 + キャンセル要求
-                STA     PORT_SUBCPU
-sbc_ret:
-                RTS
-
                 include "7t_using_next.inc"     ; PRINT USING フィールド実行/次値
 ; pool_gr_opts (続き 3/4): 機能 (PSET/PRESET/AND/OR/XOR) を解析する
 pgo_c2:
@@ -254,9 +240,8 @@ cold_fill_usr:
                 ; この時点では I フラグがマスク中で、割込入口 (IRQ_HOOK) は下の
                 ; time_init が設置してから ANDCC #$EF (本ルーチン末尾) で開く。
                 CLR     PORT_CMT                ; $FD02 = 割込制御 初期化 (既定状態)
-                ; --- BREAK/ホットリセット通知の ack ($FD04 読み捨て) ---
-                ;   起動時に 1 回読んで ack する。
-                LDA     PORT_FIRQ               ; $FD04 読み = BREAK/リセット通知 ack
+                ; --- $FD04 を 1 回読み捨てる ---
+                LDA     PORT_FIRQ
                 JSR     init_ram_vars           ; RAM に置く作業変数の初期値設定
                 ; サブシステム側の初期設定を先に済ませ、低位 RAM への常駐コード
                 ;   設置は 2 本まとめて後段で行う (設置する側と使う側を分けて並べる)。
@@ -1570,10 +1555,19 @@ sscw_rise:
                 BNE     sscw_rise
                 BRA     sscw_go             ; 未観測 (受理前 or 完了済) → HALT 検証
 sscw_fall:
-                ; BUSY の間サブは全速走行 (HALT なし)。行入力 ($04) はここで
-                ; 1 行が確定するまで待ち続けるので、中断操作はこの周回で
-                ; 受け付ける (押下かつ走行中ならキャンセル要求をサブ CPU 側へ送る)。
-                JSR     ssc_brk_cancel
+                ; BUSY の間サブは全速走行 (HALT なし)。走行中は 1 周ごとに中断キーの
+                ; 押下を控えへ取り込み、押されていれば描画などの命令を取り消す。
+                ; 行入力 ($04) と、その応答を受け取る $05・$64 は取り消さない。取り消すと、
+                ; 出し直した $04 もまた取り消される。入力は続き、控えは文の切れ目で受け付ける。
+                ; 取り消すのは bit4 か bit3 が 1 の命令
+                JSR     brk_active          ; Z=0 → 押下の控えあり (A, X を破壊)
+                BEQ     sscw_chk
+                LDA     SUBCMD_CMD          ; 発行コマンド
+                BITA    #$18
+                BEQ     sscw_chk
+                LDA     #$40                ; 走行 + キャンセル要求
+                STA     PORT_SUBCPU
+sscw_chk:
                 LDA     PORT_SUBCPU
                 BMI     sscw_fall
 sscw_go:

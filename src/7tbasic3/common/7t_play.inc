@@ -569,10 +569,12 @@ play_enq:
                 ; 満杯待ちの上限計数に X を借りる (呼出元の X はここで退避し、
                 ; 積み終わり penq_room 末尾で戻す)。B は入口で退避済み。
                 PSHS    X
-                LDB     #24             ; 外周の回数。内周 65536 回 × 24 ≒ 30 秒
+                LDB     #7              ; 外周の回数。内周 65536 回 × 7 ≒ 30 秒
 penq_outer:
                 LDX     #0
 penq_wait:
+                JSR     brk_poll        ; 待ちの間も BREAK キーは中断 (X 温存)
+                LBNE    brk_stop        ; "Break In <行>" (戻らない)
                 ORCC    #$10
                 LDA     3,U             ; cnt
                 CMPA    #16
@@ -618,6 +620,12 @@ penq_room:
 ;   キューが尽きた声は音量 0 (一度だけ)。全声停止で play_active を下ろす。
 ;==============================================================================
 play_irq_tick:
+                JSR     firq_read       ; 押下と ATTENTION を控えへ
+                BITA    #$02            ; BREAK キーが押されているか
+                BEQ     pit_play
+                JSR     play_stop       ; 演奏を止める。プログラムの中断は控えを見る側が行う
+                RTI
+pit_play:
                 LDY     #VSTATE
                 LDX     #PLAYQ
                 CLRB
@@ -632,14 +640,11 @@ pit_vloop:
                 LDA     3,Y
                 BNE    pit_deq
 pit_sil:
-                LDA     ,S              ; 声番号
-                ADDA    #8
-                CLRB
-                JSR     impl_psg_write  ; R8+v = 0
-                LBRA    pit_vnext
+                CLRB                    ; 音量 0
+                BRA     pit_setv
 pit_idle:
                 LDA     3,Y             ; cnt
-                LBEQ    pit_vnext
+                BEQ     pit_vnext
 pit_deq:
                 LDA     3,Y
                 BEQ     pit_sil         ; 制御だけ消費して尽きた → 消音
@@ -685,12 +690,8 @@ pit_note:
                 LDA     ,U
                 ORA     1,U
                 BNE     pit_tone
-                ; 休符: 音量 0
-                LDA     ,S
-                ADDA    #8
-                CLRB
-                JSR     impl_psg_write
-                BRA     pit_vnext
+                CLRB                    ; 休符: 音量 0
+                BRA     pit_setv
 pit_tone:
                 LDA     ,S              ; 声番号 v
                 ASLA                    ; R(2v) = 分周値下位
@@ -708,16 +709,14 @@ pit_tone:
                 TFR     A,B
                 LDA     #13             ; エンベロープ形状 (音ごとに再書込)
                 JSR     impl_psg_write
-                LDA     ,S
-                ADDA    #8
                 LDB     #$10            ; bit4=1: エンベロープ従属 (V 無効)
-                JSR     impl_psg_write
-                BRA     pit_vnext
+                BRA     pit_setv
 pit_vol:
-                LDA     ,S
-                ADDA    #8
                 LDB     4,Y             ; 音量 (V)
-                JSR     impl_psg_write
+pit_setv:                               ; 声の音量レジスタへ B を書く
+                LDA     ,S              ; 声番号
+                ADDA    #8
+                JSR     impl_psg_write  ; R8+v = B
 pit_vnext:
                 PULS    B,X
                 LEAY    6,Y

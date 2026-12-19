@@ -295,7 +295,8 @@ dfn_end:
 ;   越える分は継続コマンド $64 で受ける)。他に変更されたフィールドが
 ;   あれば $05 GETC で N=0 になるまで読み捨てる (参考書籍)。
 ;   K=1 (CTRL+C / CTRL+X) は参考書籍の INPUT のとおり走行中なら
-;   中断 ("Break In <行>")、直接モードなら入力し直し。K=2 (CLS) は入力し直し。
+;   中断 ("Break In <行>")、直接モードなら演奏を止めて入力し直し。K=2 (CLS) は
+;   入力し直し。
 ;   ただし AUTO の機能を選択中 (auto_flag が 0 以外) の直接モードでは、K=1 は
 ;   AUTO の終了である (参考書籍 AUTO)。auto_flag を 0 に戻して呼出元へ返す。
 ;   エコーはサブシステムが行う。改行は行の確定後にここで送る。
@@ -314,7 +315,8 @@ iil_issue:
                 LDX     CURLIN                  ; K=1: 走行中なら中断
                 LEAX    1,X
                 BNE     iil_brk
-                TST     auto_flag               ; $FFFF = 直接モード
+                JSR     play_stop               ; $FFFF = 直接モード: 演奏を止める (参考書籍)
+                TST     auto_flag
                 BEQ     iil_issue               ;   AUTO 中でなければ入力し直し
                 CLR     auto_flag               ;   AUTO 中は AUTO の機能を終了して
                 RTS                             ;   呼出元 (impl_auto) へ返す

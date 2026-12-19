@@ -493,8 +493,7 @@ krs_clr:
 ;   PF 割込コードを取り出して保留 (key_line の欄の +2) へ積む。文の切れ目と行ジャンプ
 ;   直後から呼ぶので X (文の先頭) を温存する。
 ;
-;   PORT_FIRQ を読む場所は、テープの計測 (cmt_measure_high) を除いて firq_read 1 つに
-;   集約し、そこが控え (key_attn) へ積んだものをここで消費する。
+;   firq_read が控え (key_attn) へ積んだものをここで消費する。
 ;   サブが BUSY の間は HALT せず、BUSY が降りるまで見送る。
 ;   受け付けた割込原因のビットは 0 へ戻し、継続フラグ (bit7) は変更しない
 ;   (サブシステムは STATUS のビットを立てるだけなので、落とすのはメイン CPU の
@@ -1094,8 +1093,8 @@ iunl_syn:
 ; AUTO [行番号][[,]増分値] — 行の先頭に行番号を自動的に発生する。
 ;
 ;   既定値は行番号 10、増分値 10。コンマだけで増分値を省くと直前の増分値を
-;   使う。CTRL+C・CTRL+X・BREAK か、行番号の直後のリターンで終えて
-;   コマンドレベルへ戻る。保持先は auto_flag / auto_next_ln / auto_inc。
+;   使う。CTRL+C・CTRL+X か、行番号の直後のリターン、BREAK を押したままの
+;   リターンで終えてコマンドレベルへ戻る。保持先は auto_flag / auto_next_ln / auto_inc。
 ;
 ;   打ち込んだ本文は、行番号の直後に区切りの空白 1 個を置いて格納する。
 ;==============================================================================
@@ -1136,8 +1135,8 @@ iaut_lp:
                 JSR     impl_input_line ; CTRL+C / CTRL+X は auto_flag を 0 に戻す
                 TST     auto_flag
                 BEQ     iaut_end
-                JSR     firq_read       ; BREAK キーの押下を控えへ
-                TST     >BRK_FLAG
+                JSR     firq_read       ; 今 BREAK キーが押されているか (入力の間の控えは見ない)
+                BITA    #$02
                 BNE     iaut_end
                 JSR     expand_abbrev   ; キーワードの省略形を完全形へ (参考書籍)
                 LDA     INPBUF
